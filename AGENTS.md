@@ -5,7 +5,8 @@
 This is the swissarmyhammer fork of ml-explore/mlx. `stable` is our branch;
 `main` mirrors upstream.
 
-- Agents commit their work on fork branches, with their own commit messages
+- Agents commit and push their work on fork branches, with their own commit
+  messages
 - Do NOT open PRs, issues, or comments on ml-explore/mlx; upstream forbids
   AI-generated submissions, so the user files those
 

@@ -82,3 +82,8 @@ uv.lock
 *.swp
 .idea
 wip
+
+# swissarmyhammer tooling
+.sah/
+.code-context/
+.reviewignore

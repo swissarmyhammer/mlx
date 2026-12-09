@@ -1480,7 +1480,7 @@ void qmm(
 bool use_qmm_nax_splitk(const array& x, int M, int N, int K, int group_size) {
   // Use split-k for transposed weights with aligned N and K.
   if (!metal::is_nax_available() ||
-      (x.dtype() == float32 && !env::enable_tf32() || (N % 64 != 0) ||
+      ((x.dtype() == float32 && !env::enable_tf32()) || (N % 64 != 0) ||
        (K % 64 != 0) || (K % group_size != 0))) {
     return false;
   }

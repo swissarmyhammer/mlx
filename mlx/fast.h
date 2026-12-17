@@ -96,6 +96,17 @@ MLX_API std::vector<array> gated_delta_update(
     bool intermediate_states = false,
     StreamOrDevice s = {});
 
+/** Signature before state_at, for callers such as mlx-c v0.8.0. */
+MLX_API std::vector<array> gated_delta_update(
+    const array& queries,
+    const array& keys,
+    const array& values,
+    const array& gates,
+    const array& beta_,
+    const std::optional<array>& initial_state,
+    const std::optional<array>& mask,
+    StreamOrDevice s);
+
 using CustomKernelFunction = std::function<std::vector<array>(
     const std::vector<array>&,
     const std::vector<Shape>&,

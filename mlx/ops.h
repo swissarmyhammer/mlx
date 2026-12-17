@@ -1636,6 +1636,18 @@ MLX_API array quantized_matmul(
     const std::optional<array>& global_scale = std::nullopt,
     StreamOrDevice s = {});
 
+/** Signature before global_scale, for callers such as mlx-c v0.8.0. */
+MLX_API array quantized_matmul(
+    const array& x,
+    const array& w,
+    const array& scales,
+    const std::optional<array>& biases,
+    bool transpose,
+    std::optional<int> group_size,
+    std::optional<int> bits,
+    const std::string& mode,
+    StreamOrDevice s);
+
 /** Quantize a matrix along its last axis */
 MLX_API std::vector<array> quantize(
     const array& w,

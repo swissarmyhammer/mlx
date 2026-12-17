@@ -5054,6 +5054,20 @@ array quantized_matmul(
     const array& x,
     const array& w,
     const array& scales,
+    const std::optional<array>& biases,
+    bool transpose,
+    std::optional<int> group_size,
+    std::optional<int> bits,
+    const std::string& mode,
+    StreamOrDevice s) {
+  return quantized_matmul(
+      x, w, scales, biases, transpose, group_size, bits, mode, std::nullopt, s);
+}
+
+array quantized_matmul(
+    const array& x,
+    const array& w,
+    const array& scales,
     const std::optional<array>& biases /* = std::nullopt */,
     bool transpose /* = true */,
     std::optional<int> group_size_ /* = std::nullopt */,

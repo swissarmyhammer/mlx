@@ -4874,7 +4874,17 @@ void init_ops(nb::module_& m) {
       )pbdoc");
   m.def(
       "quantized_matmul",
-      &mx::quantized_matmul,
+      nb::overload_cast<
+          const mx::array&,
+          const mx::array&,
+          const mx::array&,
+          const std::optional<mx::array>&,
+          bool,
+          std::optional<int>,
+          std::optional<int>,
+          const std::string&,
+          const std::optional<mx::array>&,
+          mx::StreamOrDevice>(&mx::quantized_matmul),
       nb::arg(),
       nb::arg(),
       "scales"_a,

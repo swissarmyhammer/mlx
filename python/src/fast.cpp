@@ -404,7 +404,17 @@ void init_fast(nb::module_& parent_module) {
 
   m.def(
       "gated_delta_update",
-      &mlx::core::fast::gated_delta_update,
+      nb::overload_cast<
+          const mx::array&,
+          const mx::array&,
+          const mx::array&,
+          const mx::array&,
+          const mx::array&,
+          const std::optional<mx::array>&,
+          const std::optional<mx::array>&,
+          std::optional<int>,
+          bool,
+          mx::StreamOrDevice>(&mx::fast::gated_delta_update),
       "q"_a,
       "k"_a,
       "v"_a,

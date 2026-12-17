@@ -1116,6 +1116,28 @@ std::vector<array> gated_delta_update(
     const array& values,
     const array& gates,
     const array& beta_,
+    const std::optional<array>& initial_state,
+    const std::optional<array>& mask,
+    StreamOrDevice s) {
+  return gated_delta_update(
+      queries,
+      keys,
+      values,
+      gates,
+      beta_,
+      initial_state,
+      mask,
+      std::nullopt,
+      false,
+      s);
+}
+
+std::vector<array> gated_delta_update(
+    const array& queries,
+    const array& keys,
+    const array& values,
+    const array& gates,
+    const array& beta_,
     const std::optional<array>& initial_state, /* = std::nullopt */
     const std::optional<array>& mask_, /* = std::nullopt */
     std::optional<int> state_at, /* = std::nullopt */

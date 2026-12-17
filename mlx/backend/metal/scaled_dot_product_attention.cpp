@@ -73,12 +73,13 @@ void sdpa_blocked_softmax(const Stream& s, metal::Device& d, array& scores) {
 
   int axis_size = scores.shape().back();
   int n_rows = scores.size() / axis_size;
-  std::string kernel_name =
-      axis_size > looped_limit ? "looped_softmax_" : "block_softmax_";
-  if (scores.dtype() != float32) {
-    kernel_name += "precise_";
-  }
-  kernel_name += type_to_name(scores);
+  std::string kernel_name;
+  kernel_name.reserve(32);
+  concatenate(
+      kernel_name,
+      axis_size > looped_limit ? "looped_softmax_" : "block_softmax_",
+      scores.dtype() != float32 ? "precise_" : "",
+      type_to_name(scores));
 
   auto kernel = get_softmax_kernel(d, kernel_name, true, scores);
   auto& compute_encoder = metal::get_command_encoder(s);
@@ -315,6 +316,7 @@ void sdpa_full_self_attention_nax(
       {&window_size, MTL::DataType::DataTypeInt, 304}};
 
   std::string base_name;
+  base_name.reserve(128);
   concatenate(
       base_name,
       split_d ? "steel_attention_dsplit_" : "steel_attention_",
@@ -335,6 +337,7 @@ void sdpa_full_self_attention_nax(
       type_to_name(has_mask ? *mask : q));
 
   std::string hash_name;
+  hash_name.reserve(192);
   concatenate(
       hash_name,
       base_name,
@@ -350,8 +353,12 @@ void sdpa_full_self_attention_nax(
       (has_sinks ? 't' : 'n'),
       "_save_lse_",
       (save_lse ? 't' : 'n'),
-      "_window_",
-      (window_size > 0 ? std::to_string(window_size) : "n"));
+      "_window_");
+  if (window_size > 0) {
+    concatenate(hash_name, window_size);
+  } else {
+    hash_name += 'n';
+  }
 
   auto& compute_encoder = metal::get_command_encoder(s);
 
@@ -474,10 +481,12 @@ void sdpa_full_self_attention_metal(
   // amortize the padding and output copy. The override is read per call.
   //
   // Skipped when the logsumexp is needed
-  bool pad_default = qL >= 512 && kL >= 512 && !do_causal_ && !mask && !sinks;
+  int pad_head_dim = config::get("MLX_SDPA_PAD_HEAD_DIM", -1);
+  if (pad_head_dim < 0) {
+    pad_head_dim = qL >= 512 && kL >= 512 && !do_causal_ && !mask && !sinks;
+  }
   if ((D == 72 || D == 80) && lse == nullptr && metal::is_nax_available() &&
-      (q.dtype() == float16 || q.dtype() == bfloat16) &&
-      config::get("MLX_SDPA_PAD_HEAD_DIM", pad_default ? 1 : 0) == 1) {
+      (q.dtype() == float16 || q.dtype() == bfloat16) && pad_head_dim == 1) {
     constexpr int pad_to = 96;
     auto& enc = metal::get_command_encoder(s);
     array zero = array(0, q.dtype());
@@ -576,6 +585,7 @@ void sdpa_full_self_attention_metal(
       {&window_size, MTL::DataType::DataTypeInt, 304}};
 
   std::string base_name;
+  base_name.reserve(128);
   concatenate(
       base_name,
       "steel_attention_",
@@ -596,6 +606,7 @@ void sdpa_full_self_attention_metal(
       type_to_name(has_mask ? *mask : q));
 
   std::string hash_name;
+  hash_name.reserve(192);
   concatenate(
       hash_name,
       base_name,
@@ -611,8 +622,12 @@ void sdpa_full_self_attention_metal(
       (has_sinks ? 't' : 'n'),
       "_save_lse_",
       (save_lse ? 't' : 'n'),
-      "_window_",
-      ((window_size > 0) ? std::to_string(window_size) : "n"));
+      "_window_");
+  if (window_size > 0) {
+    concatenate(hash_name, window_size);
+  } else {
+    hash_name += 'n';
+  }
 
   auto& compute_encoder = metal::get_command_encoder(s);
 
@@ -717,12 +732,14 @@ bool sdpa_vector(
   // Set the kernel name
   std::string kname;
   kname.reserve(64);
-  kname += "sdpa_vector_";
-  kname += get_type_string(q.dtype());
-  kname += "_";
-  kname += std::to_string(q.shape(-1));
-  kname += "_";
-  kname += std::to_string(v.shape(-1));
+  concatenate(
+      kname,
+      "sdpa_vector_",
+      get_type_string(q.dtype()),
+      '_',
+      q.shape(-1),
+      '_',
+      v.shape(-1));
 
   // Compute the necessary sizes
   int gqa_factor = q.shape(1) / k.shape(1);
@@ -749,12 +766,20 @@ bool sdpa_vector(
       {&has_sinks, MTL::DataType::DataTypeBool, 25},
       {&window_size, MTL::DataType::DataTypeInt, 27},
   };
-  std::string hash_name = kname;
-  hash_name += has_mask ? (bool_mask ? "_boolmask" : "_floatmask") : "_nomask";
-  hash_name += query_transposed ? "_qt" : "_qnt";
-  hash_name += do_causal ? "_c" : "_nc";
-  hash_name += has_sinks ? "_sinks" : "_nosinks";
-  hash_name += window_size > 0 ? "_w" + std::to_string(window_size) : "_nw";
+  std::string hash_name;
+  hash_name.reserve(128);
+  concatenate(
+      hash_name,
+      kname,
+      has_mask ? (bool_mask ? "_boolmask" : "_floatmask") : "_nomask",
+      query_transposed ? "_qt" : "_qnt",
+      do_causal ? "_c" : "_nc",
+      has_sinks ? "_sinks" : "_nosinks");
+  if (window_size > 0) {
+    concatenate(hash_name, "_w", window_size);
+  } else {
+    hash_name += "_nw";
+  }
 
   // Get the kernel
   auto& compute_encoder = metal::get_command_encoder(s);
@@ -822,15 +847,16 @@ void sdpa_vector_2pass(
   if (!mask && !sinks && window_size <= 0 && q.shape(2) == 1 &&
       q.shape(1) == gqa_factor * k.shape(1) && q.shape(-1) == v.shape(-1) &&
       gqa_dims && k.shape(2) >= 8192) {
-    kname += "_gqa_";
-    kname += std::to_string(gqa_factor);
+    concatenate(kname, "_gqa_", gqa_factor);
   }
-  kname += "_";
-  kname += get_type_string(q.dtype());
-  kname += "_";
-  kname += std::to_string(q.shape(-1));
-  kname += "_";
-  kname += std::to_string(v.shape(-1));
+  concatenate(
+      kname,
+      '_',
+      get_type_string(q.dtype()),
+      '_',
+      q.shape(-1),
+      '_',
+      v.shape(-1));
 
   // Compute the necessary sizes
   int n_simds = gqa_factor * q.shape(2);
@@ -917,13 +943,21 @@ void sdpa_vector_2pass(
       {&blocks, MTL::DataType::DataTypeInt, 26},
       {&window_size, MTL::DataType::DataTypeInt, 27},
   };
-  std::string hash_name = kname;
-  hash_name += has_mask ? (bool_mask ? "_boolmask" : "_floatmask") : "_nomask";
-  hash_name += query_transposed ? "_qt" : "_qnt";
-  hash_name += do_causal ? "_c" : "_nc";
-  hash_name += has_sinks ? "_sinks_" : "_nosinks_";
-  hash_name += std::to_string(blocks);
-  hash_name += window_size > 0 ? "_w" + std::to_string(window_size) : "_nw";
+  std::string hash_name;
+  hash_name.reserve(128);
+  concatenate(
+      hash_name,
+      kname,
+      has_mask ? (bool_mask ? "_boolmask" : "_floatmask") : "_nomask",
+      query_transposed ? "_qt" : "_qnt",
+      do_causal ? "_c" : "_nc",
+      has_sinks ? "_sinks_" : "_nosinks_",
+      blocks);
+  if (window_size > 0) {
+    concatenate(hash_name, "_w", window_size);
+  } else {
+    hash_name += "_nw";
+  }
 
   // Get the kernel
   auto kernel = d.get_kernel(kname, hash_name, func_consts);
@@ -976,10 +1010,12 @@ void sdpa_vector_2pass(
 
   // Final pass
   kname.clear();
-  kname = "sdpa_vector_2pass_2_";
-  kname += get_type_string(q.dtype());
-  kname += "_";
-  kname += std::to_string(v.shape(-1));
+  concatenate(
+      kname,
+      "sdpa_vector_2pass_2_",
+      get_type_string(q.dtype()),
+      '_',
+      v.shape(-1));
 
   // Get the kernel
   kernel = d.get_kernel(kname);
@@ -1072,6 +1108,7 @@ void sdpa_split(
       {&do_causal, MTL::DataType::DataTypeBool, 301}};
 
   std::string base_name;
+  base_name.reserve(128);
   if (nax) {
     concatenate(
         base_name,
@@ -1100,6 +1137,7 @@ void sdpa_split(
         wn);
   }
   std::string hash_name;
+  hash_name.reserve(192);
   concatenate(
       hash_name,
       base_name,
@@ -1156,6 +1194,7 @@ void sdpa_split(
   compute_encoder.dispatch_threadgroups(grid_dims, group_dims);
 
   std::string kname;
+  kname.reserve(32);
   concatenate(kname, "sdpa_split_reduce_", get_type_string(q.dtype()), "_", bd);
   kernel = d.get_kernel(kname);
   compute_encoder.set_compute_pipeline_state(kernel);
@@ -1424,11 +1463,24 @@ void sdpa_vjp_blocked(
   auto [BQ, BK] = sdpa_vjp_blocks(B, H, qL, kL, q.dtype());
 
   Dtype ctype = q.dtype();
+  Dtype gtype = ctype;
   std::string tname = get_type_string(ctype);
 
   auto ds_kernel = d.get_kernel("sdpa_vjp_ds_" + tname);
-  auto red_add = d.get_kernel("sdpa_vjp_reduce_add_" + tname);
-  auto red_set = d.get_kernel("sdpa_vjp_reduce_set_" + tname);
+  auto red_add = d.get_kernel("sdpa_vjp_reduce_add_" + tname + "_" + tname);
+  auto red_set = d.get_kernel("sdpa_vjp_reduce_set_" + tname + "_" + tname);
+  auto red_add_g = red_add;
+  auto red_set_g = red_set;
+
+  // In float16, small dS values underflow. So for float16, dS and the dQ and
+  // dK tiles made from it stay in float32.
+  bool ds32 = (ctype == float16);
+  if (ds32) {
+    gtype = float32;
+    std::string gname = get_type_string(gtype) + "_" + tname;
+    red_add_g = d.get_kernel("sdpa_vjp_reduce_add_" + gname);
+    red_set_g = d.get_kernel("sdpa_vjp_reduce_set_" + gname);
+  }
 
   // Temporary tiles. The scores S stay in float32 to keep precision.
   array s_buf = vjp_alloc({BH, BQ, BK}, float32, s);
@@ -1445,8 +1497,8 @@ void sdpa_vjp_blocked(
   }
 
   // Output of the gemms
-  array dq_tile = vjp_alloc({BH, BQ, D}, ctype, s);
-  array dk_tile = vjp_alloc({BH, BK, D}, ctype, s);
+  array dq_tile = vjp_alloc({BH, BQ, D}, gtype, s);
+  array dk_tile = vjp_alloc({BH, BK, D}, gtype, s);
   array dv_tile = vjp_alloc({BH, BK, Dv}, ctype, s);
 
   // Accumulators for the result
@@ -1465,8 +1517,8 @@ void sdpa_vjp_blocked(
                         int acc_rows,
                         int row_off,
                         int nbh,
-                        bool accum) {
-    compute_encoder.set_compute_pipeline_state(accum ? red_add : red_set);
+                        MTL::ComputePipelineState* reduce_kernel) {
+    compute_encoder.set_compute_pipeline_state(reduce_kernel);
     compute_encoder.set_input_array(src, 0);
     compute_encoder.set_input_array(acc, 1);
     compute_encoder.set_output_array(acc, 1);
@@ -1573,8 +1625,10 @@ void sdpa_vjp_blocked(
           o_bs,
           v_bs);
 
-      // dS overwrites dP; each element is read once and written once
-      array ds_v = vjp_view(dp_buf, {BH, bq_len, bk_len});
+      // dS overwrites S (float16) or dP (other types). Each element is read
+      // once and written once.
+      array ds_v = vjp_view(ds32 ? s_buf : dp_buf, {BH, bq_len, bk_len});
+      // The dQ and dK gemms need operands in the dtype of dS.
       array p_v = vjp_view(p_buf, {BH, bq_len, bk_len});
 
       SDPAVJPTileParams params{
@@ -1601,7 +1655,7 @@ void sdpa_vjp_blocked(
           s,
           d,
           ds_v,
-          k_sl,
+          (ds32 ? k_op : k_sl),
           dq_v,
           bq_len,
           D,
@@ -1614,7 +1668,7 @@ void sdpa_vjp_blocked(
           copies,
           bshape,
           sc_bs,
-          k_bs);
+          (ds32 ? k_op_bs : k_bs));
 
       array dk_v = vjp_view(dk_tile, {BH, bk_len, D});
       // dK = dS.T @ Q
@@ -1622,7 +1676,7 @@ void sdpa_vjp_blocked(
           s,
           d,
           ds_v,
-          q_sl,
+          (ds32 ? q_op : q_sl),
           dk_v,
           bk_len,
           D,
@@ -1635,7 +1689,7 @@ void sdpa_vjp_blocked(
           copies,
           bshape,
           sc_bs,
-          q_bs);
+          (ds32 ? q_op_bs : q_bs));
 
       array dv_v = vjp_view(dv_tile, {BH, bk_len, Dv});
       // dV = P.T @ dO
@@ -1659,9 +1713,39 @@ void sdpa_vjp_blocked(
           o_bs);
 
       // dQ[i0] += dQ_tile, dK[j0] += sum_G dK_tile, dV[j0] += sum_G dV_tile
-      run_reduce(dq_v, dq_acc, dq, bq_len, D, 1, qL, i0, BH, j0 != 0);
-      run_reduce(dk_v, dk_acc, dk, bk_len, D, G, kL, j0, BHk, kv_accum);
-      run_reduce(dv_v, dv_acc, dv, bk_len, Dv, G, kL, j0, BHk, kv_accum);
+      run_reduce(
+          dq_v,
+          dq_acc,
+          dq,
+          bq_len,
+          D,
+          1,
+          qL,
+          i0,
+          BH,
+          (j0 != 0 ? red_add_g : red_set_g));
+      run_reduce(
+          dk_v,
+          dk_acc,
+          dk,
+          bk_len,
+          D,
+          G,
+          kL,
+          j0,
+          BHk,
+          (kv_accum ? red_add_g : red_set_g));
+      run_reduce(
+          dv_v,
+          dv_acc,
+          dv,
+          bk_len,
+          Dv,
+          G,
+          kL,
+          j0,
+          BHk,
+          (kv_accum ? red_add : red_set));
 
       kv_accum = true;
     }
@@ -2043,12 +2127,8 @@ void ScaledDotProductAttentionVJP::eval_gpu(
   compute_encoder.add_temporary(odo);
 
   std::string odo_name;
-  concatenate(
-      odo_name,
-      "sdpa_vjp_odo_",
-      get_type_string(q.dtype()),
-      "_",
-      std::to_string(Dv));
+  odo_name.reserve(32);
+  concatenate(odo_name, "sdpa_vjp_odo_", get_type_string(q.dtype()), "_", Dv);
 
   auto odo_kernel = d.get_kernel(odo_name);
 

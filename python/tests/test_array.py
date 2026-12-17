@@ -228,6 +228,71 @@ class TestDtypes(mlx_tests.MLXTestCase):
         )
         with self.assertRaises(ValueError):
             mx.result_type()
+        with self.assertRaises(TypeError):
+            mx.result_type(mx.int32, "invalid")
+
+        # Python scalar promotion in arbitrary positions.
+        self.assertEqual(mx.result_type(mx.bool_, True), mx.bool_)
+        self.assertEqual(mx.result_type(True, mx.bool_), mx.bool_)
+        self.assertEqual(mx.result_type(mx.bool_, 1), mx.int32)
+        self.assertEqual(mx.result_type(1, mx.bool_), mx.int32)
+        self.assertEqual(mx.result_type(mx.bool_, 1.0), mx.float32)
+        self.assertEqual(mx.result_type(1.0, mx.bool_), mx.float32)
+        self.assertEqual(mx.result_type(mx.bool_, 1j), mx.complex64)
+        self.assertEqual(mx.result_type(1j, mx.bool_), mx.complex64)
+
+        self.assertEqual(mx.result_type(mx.int32, True), mx.int32)
+        self.assertEqual(mx.result_type(mx.int32, 1), mx.int32)
+        self.assertEqual(mx.result_type(1, mx.int32), mx.int32)
+        self.assertEqual(mx.result_type(mx.int32, 1.0), mx.float32)
+        self.assertEqual(mx.result_type(1.0, mx.int32), mx.float32)
+        self.assertEqual(mx.result_type(mx.int32, 1j), mx.complex64)
+
+        for dt in (
+            mx.uint8,
+            mx.uint16,
+            mx.uint32,
+            mx.uint64,
+            mx.int8,
+            mx.int16,
+            mx.int32,
+            mx.int64,
+        ):
+            self.assertEqual(mx.result_type(dt, True), dt)
+            self.assertEqual(mx.result_type(dt, 1), dt)
+            self.assertEqual(mx.result_type(1, dt), dt)
+            self.assertEqual(mx.result_type(dt, dt, 1), dt)
+            self.assertEqual(mx.result_type(dt, 1.0), mx.float32)
+            self.assertEqual(mx.result_type(dt, 1j), mx.complex64)
+
+        # Scalar-only inputs.
+        self.assertEqual(mx.result_type(True), mx.bool_)
+        self.assertEqual(mx.result_type(1), mx.int32)
+        self.assertEqual(mx.result_type(1.0), mx.float32)
+        self.assertEqual(mx.result_type(1j), mx.complex64)
+        self.assertEqual(mx.result_type(True, 1), mx.int32)
+        self.assertEqual(mx.result_type(1, 2.0), mx.float32)
+        self.assertEqual(mx.result_type(2.0, 1), mx.float32)
+
+        self.assertEqual(mx.result_type(mx.float16, 1), mx.float16)
+        self.assertEqual(mx.result_type(mx.float16, 1.0), mx.float16)
+        self.assertEqual(mx.result_type(1.0, mx.float16), mx.float16)
+        self.assertEqual(mx.result_type(mx.float16, 1j), mx.complex64)
+
+        self.assertEqual(mx.result_type(mx.float32, 1.0), mx.float32)
+        self.assertEqual(mx.result_type(mx.float32, 1j), mx.complex64)
+
+        self.assertEqual(mx.result_type(mx.complex64, True), mx.complex64)
+        self.assertEqual(mx.result_type(mx.complex64, 1), mx.complex64)
+        self.assertEqual(mx.result_type(mx.complex64, 1.0), mx.complex64)
+        self.assertEqual(mx.result_type(mx.complex64, 1j), mx.complex64)
+
+        # Multiple scalars and arrays/dtypes combined.
+        self.assertEqual(mx.result_type(True, mx.int8, 1.0), mx.float32)
+        self.assertEqual(
+            mx.result_type(1, mx.array([1.0], dtype=mx.float16), 1j), mx.complex64
+        )
+        self.assertEqual(mx.result_type(mx.array([True]), True, 1), mx.int32)
 
     def test_can_cast(self):
         self.assertTrue(mx.can_cast(mx.int8, mx.int16))
@@ -1139,6 +1204,13 @@ class TestArray(mlx_tests.MLXTestCase):
             y = pickle.loads(pickle.dumps(x))
             self.assertEqualArray(y, x)
 
+        # float64 is CPU only
+        with mx.stream(mx.cpu):
+            x = mx.array([0.1, 0.2], dtype=mx.float64)
+            y = pickle.loads(pickle.dumps(x))
+            self.assertEqualArray(y, x)
+            self.assertEqual(y.tolist(), x.tolist())
+
     def test_array_copy(self):
         dtypes = [
             mx.int8,
@@ -1673,6 +1745,53 @@ class TestArray(mlx_tests.MLXTestCase):
         a[:, None, :] = mx.ones((2, 2))
         a[:, None, 0] = mx.ones((2,))
         a[:, None, 0] = mx.ones((1, 2))
+
+    def test_setitem_scalar_and_array_index(self):
+        # Ints next to arrays are advanced indices, as in NumPy
+        a1 = np.array([0, 2])
+        a2 = np.array([[1], [3]])
+        cases = [
+            (1, slice(0, 2), a1),
+            (-1, slice(None), a2),
+            (slice(0, 2), a1, slice(None), 1),
+            (slice(0, 2), 1, None, a2),
+            (a2, slice(None), 1, None),
+            (None, a1, slice(None), -2),
+            (a1, slice(None, None, 2), 1),
+            (1, slice(None, None, -1), a1, 2),
+            (a1, slice(1, None), a2),
+            (a1, slice(0, 2), 0, slice(None)),
+            (1, slice(None), a1, slice(1, 3)),
+            (a1, slice(None), a2, slice(None)),
+            (1, a1, slice(None)),
+            (slice(None), 1, a1),
+            (a1, 1, slice(None, None, 2)),
+            (a1, None, slice(None)),
+            (slice(0, 2), a1, None),
+            (np.int64(1), slice(None), a1),
+        ]
+        base = np.arange(4 * 5 * 6 * 7, dtype=np.float32).reshape(4, 5, 6, 7)
+        for idx_np in cases:
+            idx_mx = tuple(
+                mx.array(i) if isinstance(i, np.ndarray) else i for i in idx_np
+            )
+            with self.subTest(idx=idx_np):
+                expected = base[idx_np]
+                self.assertTrue(np.array_equal(mx.array(base)[idx_mx], expected))
+
+                val = np.arange(expected.size, dtype=np.float32) + 1000
+                val = val.reshape(expected.shape)
+
+                a_np = base.copy()
+                a_np[idx_np] = val
+                a_mx = mx.array(base)
+                a_mx[idx_mx] = mx.array(val)
+                self.assertTrue(np.array_equal(a_mx, a_np))
+
+                a_np = base.copy()
+                a_np[idx_np] += val
+                a_mx = mx.array(base).at[idx_mx].add(mx.array(val))
+                self.assertTrue(np.array_equal(a_mx, a_np))
 
     def test_array_at(self):
         a = mx.array(1)

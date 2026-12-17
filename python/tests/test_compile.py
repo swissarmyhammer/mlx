@@ -98,6 +98,13 @@ class TestCompile(mlx_tests.MLXTestCase):
 
             self.assertTrue(mx.array_equal(mx.compile(fun)(x), fun(x)))
 
+    def test_compile_constants_do_not_collide(self):
+        x = mx.array([1.0, 2.0, 3.0])
+        f1 = mx.compile(lambda x: x * 1.0 + 23.0)
+        f2 = mx.compile(lambda x: x * 12.0 + 3.0)
+        self.assertTrue(mx.array_equal(f1(x), mx.array([24.0, 25.0, 26.0])))
+        self.assertTrue(mx.array_equal(f2(x), mx.array([15.0, 27.0, 39.0])))
+
     def test_compile_tuple_output_in_thread(self):
         @mx.compile
         def fun(x):
@@ -932,6 +939,39 @@ class TestCompile(mlx_tests.MLXTestCase):
         value, grad = fun(mx.array(2.0))
         self.assertEqual(value.item(), 3.0)
         self.assertEqual(grad.item(), 1.0)
+
+    def test_compile_container_sizes_in_cache_key(self):
+        def fun(a, *rest):
+            if len(rest) == 1:
+                return a[0] * 10 + rest[0]
+            return a[0] * 10 + rest[0] * 100 + rest[1]
+
+        x, y, z = mx.array([1.0]), mx.array([2.0]), mx.array([3.0])
+        cfun = mx.compile(fun)
+        for _ in range(2):
+            self.assertEqual(cfun([x], y, z).item(), fun([x], y, z).item())
+        self.assertEqual(cfun([x, y], z).item(), fun([x, y], z).item())
+
+        def fun(*args):
+            if len(args) == 1:
+                return args[0]["a"] + args[0]["b"]
+            return args[0]["a"] * 10 + args[2]
+
+        cfun = mx.compile(fun)
+        for _ in range(2):
+            self.assertEqual(
+                cfun({"a": x}, "b", y).item(), fun({"a": x}, "b", y).item()
+            )
+        self.assertEqual(cfun({"a": x, "b": y}).item(), fun({"a": x, "b": y}).item())
+
+    def test_compile_tuple_list_in_cache_key(self):
+        x = mx.array([1.0])
+        cfun = mx.compile(lambda t: type(t)(e * 2 for e in t))
+        for _ in range(2):
+            self.assertIsInstance(cfun([x]), list)
+        out = cfun((x,))
+        self.assertIsInstance(out, tuple)
+        self.assertEqual(out[0].item(), 2.0)
 
     def test_compile_with_constant(self):
         # Test float
@@ -1986,6 +2026,28 @@ class TestCompile(mlx_tests.MLXTestCase):
         grad_fn = mx.grad(loss, argnums=(0, 1))
         expected = grad_fn(wg, wu, x)
         out = mx.compile(grad_fn)(wg, wu, x)
+        for a, b in zip(out, expected):
+            self.assertTrue(mx.allclose(a, b, atol=1e-5))
+
+    def test_compile_recompute(self):
+        # A training step gives the same results when the backward recomputes
+        # forward values. tests/compile_tests.cpp checks what is recomputed.
+        def train_step(w1, w2, x, step):
+            def loss(w1, w2):
+                h = x @ w1
+                return ((h * mx.sigmoid(h)) @ w2).square().mean()
+
+            value, (g1, g2) = mx.value_and_grad(loss, argnums=(0, 1))(w1, w2)
+            lr = 0.1 * mx.exp(-step)
+            return value, w1 - lr * g1, w2 - lr * g2
+
+        w1 = 0.1 * mx.random.normal((8, 16))
+        w2 = 0.1 * mx.random.normal((16, 8))
+        x = mx.random.normal((4, 8))
+        step = mx.array(3.0)
+        expected = train_step(w1, w2, x, step)
+        with mx.config.scoped_update(MLX_COMPILE_RECOMPUTE=1):
+            out = mx.compile(train_step)(w1, w2, x, step)
         for a, b in zip(out, expected):
             self.assertTrue(mx.allclose(a, b, atol=1e-5))
 

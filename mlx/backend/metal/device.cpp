@@ -232,7 +232,7 @@ MTL::Library* load_default_library(MTL::Device* device) {
     return lib;
   }
 
-  NS::Error* error[6];
+  NS::Error* error[7] = {};
   MTL::Library* lib;
   // First try the colocated mlx.metallib
   std::tie(lib, error[0]) = load_colocated_library(device, "mlx");
@@ -259,6 +259,15 @@ MTL::Library* load_default_library(MTL::Device* device) {
   if (lib) {
     return lib;
   }
+
+  // `swift test --build-system native` puts a flat resource bundle beside the
+  // .xctest bundle, and the running binary is <X>.xctest/Contents/MacOS/<X>,
+  // so the metallib sits three folders up from the binary.
+  std::tie(lib, error[6]) = load_colocated_library(
+      device, std::string("../../../") + SWIFTPM_BUNDLE + ".bundle/default");
+  if (lib) {
+    return lib;
+  }
 #endif
 
   // Then try default.metallib in a SwiftPM bundle if we have one
@@ -279,7 +288,7 @@ MTL::Library* load_default_library(MTL::Device* device) {
   if (!lib) {
     std::ostringstream msg;
     msg << "Failed to load the default metallib. ";
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
       if (error[i] != nullptr) {
         msg << error[i]->localizedDescription()->utf8String() << " ";
       }

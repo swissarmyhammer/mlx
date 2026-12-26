@@ -235,13 +235,10 @@ Buffer MetalAllocator::make_buffer(void* ptr, size_t size) {
   if (!buf) {
     return Buffer{nullptr};
   }
-  // The caller owns this memory, so it is not wired. Wiring a file-backed
-  // mapping would read the whole file and keep it in memory.
+  // The caller owns this memory, so it is not wired and not active memory.
+  // Wiring a file-backed mapping would read the whole file and keep it in
+  // memory, and its clean pages must not use up the memory limit.
   std::unique_lock lk(mutex_);
-  assert(buf->length() <= std::numeric_limits<size_t>::max() - active_memory_);
-  active_memory_ += buf->length();
-  update_over_memory_limit();
-  peak_memory_ = std::max(peak_memory_, active_memory_);
   num_resources_++;
   return Buffer{static_cast<void*>(buf)};
 }
@@ -252,9 +249,6 @@ void MetalAllocator::release(Buffer buffer) {
     return;
   }
   std::unique_lock lk(mutex_);
-  assert(buf->length() <= active_memory_);
-  active_memory_ -= buf->length();
-  update_over_memory_limit();
   num_resources_--;
   lk.unlock();
   auto pool = metal::new_scoped_memory_pool();

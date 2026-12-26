@@ -13,7 +13,8 @@ namespace mlx::core {
 /* Get the actively used memory in bytes.
  *
  * Note, this will not always match memory use reported by the system because
- * it does not include cached memory buffers.
+ * it does not include cached memory buffers, nor memory that the caller owns,
+ * such as a mapped file.
  * */
 MLX_API size_t get_active_memory();
 

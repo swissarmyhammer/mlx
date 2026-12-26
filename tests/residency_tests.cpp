@@ -299,7 +299,7 @@ TEST_CASE("test the wired limit is used up to its boundary") {
   CHECK_EQ(residency().wired_size(), baseline);
 }
 
-TEST_CASE("test a user buffer is not wired") {
+TEST_CASE("test a user buffer is not wired and not active memory") {
   if (!residency().enabled()) {
     return;
   }
@@ -315,10 +315,15 @@ TEST_CASE("test a user buffer is not wired") {
       &std::free);
   REQUIRE(data != nullptr);
   std::fill_n(data.get(), size, 1.0f);
+  synchronize();
+  const size_t active = get_active_memory();
+  reset_peak_memory();
   {
     auto a = array(data.get(), Shape{size}, float32, [](void*) {});
     REQUIRE_EQ(a.data<float>(), data.get());
     CHECK_EQ(residency().wired_size(), baseline);
+    CHECK_EQ(get_active_memory(), active);
+    CHECK_LE(get_peak_memory(), active);
 
     // Raising the limit wires MLX's own allocations, but not this buffer.
     auto own = allocator::allocator().malloc(4 * MB);
@@ -331,6 +336,7 @@ TEST_CASE("test a user buffer is not wired") {
     synchronize();
     allocator::allocator().free(own);
   }
-  // Releasing the buffer must not touch the residency accounting.
+  // Releasing the buffer must not touch the accounting.
   CHECK_EQ(residency().wired_size(), baseline);
+  CHECK_EQ(get_active_memory(), active);
 }

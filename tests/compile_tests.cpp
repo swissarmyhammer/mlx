@@ -561,6 +561,28 @@ TEST_CASE("test compile across streams") {
   CHECK_EQ(child.inputs()[0].id(), x.id());
 }
 
+// Hash ids on the CPU, then use the result on the default device
+std::vector<array> hash_on_cpu(const std::vector<array>& inputs) {
+  auto cpu = Device(Device::cpu);
+  auto hash = bitwise_xor(multiply(inputs[0], array(31), cpu), array(7), cpu);
+  auto row = remainder(hash, array(5), cpu);
+  return {row, square(add(row, array(1))) * inputs[1]};
+}
+
+// CTest also runs this test in a process that finds no C++ compiler (see
+// tests/CMakeLists.txt), as in an app that cannot start one.
+TEST_CASE("test compile cpu ops beside ops of the default device") {
+  auto cfun = compile(hash_on_cpu);
+  auto ids = array({0, 1, 2, 3});
+  auto scale = array({1, 2, 3, 4});
+  // The second call takes the tape from the compile cache
+  for (int i = 0; i < 2; ++i) {
+    auto out = cfun({ids, scale});
+    CHECK(array_equal(out[0], array({2, 4, 2, 0})).item<bool>());
+    CHECK(array_equal(out[1], array({9, 50, 27, 4})).item<bool>());
+  }
+}
+
 auto unary_compile_outputs(const std::vector<array>& inputs) {
   auto x = abs(inputs[0]);
   auto y = square(x);

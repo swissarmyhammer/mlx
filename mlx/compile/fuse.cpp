@@ -615,13 +615,15 @@ void compile_fuse(
     input_ids.insert(in.id());
   }
 
-  // Start with one group for each fusable array
+  // Start with one group for each fusable array. An array on a device that
+  // cannot compile stays out: its Compiled primitive could not be evaluated.
   Groups groups;
   std::unordered_map<uintptr_t, int> position;
   for (int i = 0; i < tape.size(); ++i) {
     auto& a = tape[i];
     position.insert({a.id(), i});
     if (a.has_primitive() && is_fusable(a.primitive()) &&
+        compile_available_for_device(a.primitive().device()) &&
         input_ids.find(a.id()) == input_ids.end()) {
       groups.make_group(a);
     }

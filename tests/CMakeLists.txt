@@ -64,6 +64,20 @@ target_link_options(tests PRIVATE ${SANITIZER_LINK_FLAGS})
 doctest_discover_tests(tests)
 add_test(NAME tests COMMAND tests)
 
+if(NOT WIN32)
+  # Without a C++ compiler on the path, and with a cache folder that holds no
+  # libraries of earlier runs, a compiled function must still run its CPU
+  # operations.
+  add_test(NAME compile_without_cpu_compiler
+           COMMAND tests "--test-case=test compile cpu ops beside*")
+  set_tests_properties(
+    compile_without_cpu_compiler
+    PROPERTIES
+      ENVIRONMENT
+      "PATH=/nonexistent;MLX_CPU_CACHE_DIR=${CMAKE_CURRENT_BINARY_DIR}/no_cpu_compiler_cache"
+  )
+endif()
+
 if(MLX_BUILD_METAL)
   add_executable(alloc_failure_tests alloc_failure_tests.cpp)
   target_link_libraries(alloc_failure_tests PRIVATE mlx doctest)

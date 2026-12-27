@@ -114,6 +114,7 @@ class MLX_API CommandEncoder {
 
  private:
   MTL::ComputeCommandEncoder* get_command_encoder();
+  void report_completion(std::function<void()> completion);
 
   Device& device_;
   bool exiting_{false};

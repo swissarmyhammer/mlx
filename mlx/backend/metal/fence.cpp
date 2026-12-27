@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "mlx/backend/metal/device.h"
+#include "mlx/backend/metal/event.h"
 #include "mlx/scheduler.h"
 #include "mlx/utils.h"
 
@@ -124,7 +125,15 @@ void Fence::wait(Stream stream, const array& x, uint32_t value) {
   if (!f.use_fast) {
     auto& event = *f.event;
     event.set_value(value);
-    event.wait(stream);
+    if (stream.device == Device::cpu) {
+      // The command buffer that signals can wait for this stream later on, so
+      // this stream must not wait for its end.
+      scheduler::wait_event(stream, event, [value](Event& self) {
+        self.cast<metal::EventImpl>().wait_signal(value);
+      });
+    } else {
+      event.wait(stream);
+    }
     return;
   }
 

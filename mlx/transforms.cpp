@@ -373,13 +373,33 @@ array eval_impl(std::vector<array> outputs, bool async) {
       }
     }
 
-    // Signal the event in its stream
+    // Signal the event in its stream. The CPU streams come last and wait for
+    // the GPU, so that their events carry the errors of the GPU too.
+    bool ends_on_cpu = std::ranges::any_of(events, [](const auto& e) {
+      return e.second.stream().device == Device::cpu;
+    });
+    std::vector<Event> gpu_events;
     for (auto& s : open_streams) {
-      if (auto e = events.find(s.index); e != events.end()) {
-        e->second.signal(s);
-      }
       if (s.device == Device::gpu) {
+        auto e = events.find(s.index);
+        if (e == events.end() && ends_on_cpu) {
+          e = events.emplace(s.index, Event{s}).first;
+          e->second.set_value(1);
+        }
+        if (e != events.end()) {
+          e->second.signal(s);
+          gpu_events.push_back(e->second);
+        }
         gpu::finalize(s);
+      }
+    }
+    for (auto& s : open_streams) {
+      auto e = events.find(s.index);
+      if (s.device == Device::cpu && e != events.end()) {
+        for (auto& gpu_event : gpu_events) {
+          gpu_event.wait(s);
+        }
+        e->second.signal(s);
       }
     }
   } catch (...) {

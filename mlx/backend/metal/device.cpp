@@ -384,6 +384,7 @@ CommandEncoder::~CommandEncoder() {
   } catch (...) {
     // No next buffer is needed here, so still run the encoded work.
     if (!encoder_ && buffer_) {
+      report_completion({});
       buffer_->commit();
       buffer_->waitUntilCompleted();
     }
@@ -621,6 +622,14 @@ void CommandEncoder::commit(std::function<void()> completion) {
     throw std::runtime_error(
         "[metal::CommandEncoder] Unable to make a command buffer.");
   }
+  report_completion(std::move(completion));
+  buffer_->commit();
+  buffer_ = std::move(next);
+  buffer_ops_ = 0;
+  buffer_sizes_ = 0;
+}
+
+void CommandEncoder::report_completion(std::function<void()> completion) {
   struct Done {
     Error* error;
     std::vector<Event> wait_events;
@@ -660,19 +669,15 @@ void CommandEncoder::commit(std::function<void()> completion) {
     }
     // Metal won't signal the events for us on error, manually signal them
     // to avoid infinite waiting.
-    if (cbuf->status() == MTL::CommandBufferStatusError) {
-      for (auto& [event, value] : signal_events) {
-        event.cast<EventImpl>().signal(value);
-      }
+    bool failed = cbuf->status() == MTL::CommandBufferStatusError;
+    for (auto& [event, value] : signal_events) {
+      auto& impl = event.cast<EventImpl>();
+      failed ? impl.signal(value) : impl.settle(value);
     }
   });
   done->wait_events = std::move(wait_events_);
   done->signal_events = std::move(signal_events_);
   done->completion = std::move(completion);
-  buffer_->commit();
-  buffer_ = std::move(next);
-  buffer_ops_ = 0;
-  buffer_sizes_ = 0;
 }
 
 void CommandEncoder::synchronize() {

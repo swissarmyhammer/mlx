@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <future>
 #include <new>
 #include <span>
@@ -18,6 +20,7 @@
 #include "doctest/doctest.h"
 
 #include "mlx/backend/metal/device.h"
+#include "mlx/backend/metal/event.h"
 #include "mlx/mlx.h"
 
 using namespace mlx::core;
@@ -602,4 +605,111 @@ TEST_CASE("a spin wait retried after a failure still waits for earlier work") {
   }
   CHECK_GT(n_spin_encoders, 0);
   CHECK_EQ(n_spin_encoders_without_wait, 0);
+}
+
+namespace {
+
+// Let the next command buffer report that it failed on the GPU, and report it
+// late, as a busy machine does.
+constinit std::atomic<bool> fail_next{false};
+constinit std::atomic<id> failed_buffer{nil};
+constinit IMP original_status = nullptr;
+constinit IMP original_error = nullptr;
+
+MTL::CommandBufferStatus failing_status(id self, SEL sel) {
+  if (fail_next.exchange(false)) {
+    failed_buffer = self;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return failed_buffer == self
+      ? MTL::CommandBufferStatusError
+      : reinterpret_cast<MTL::CommandBufferStatus (*)(id, SEL)>(
+            original_status)(self, sel);
+}
+
+id failing_error(id self, SEL sel) {
+  if (failed_buffer == self) {
+    return reinterpret_cast<id>(NS::Error::error(
+        NS::String::string("test", NS::UTF8StringEncoding),
+        MTL::CommandBufferErrorOutOfMemory,
+        nullptr));
+  }
+  return reinterpret_cast<id (*)(id, SEL)>(original_error)(self, sel);
+}
+
+struct FailingCommandBuffer {
+  Method status;
+  Method error;
+  FailingCommandBuffer() {
+    auto queue = NS::TransferPtr(
+        metal::device(Device::gpu).mtl_device()->newCommandQueue());
+    auto cls = object_getClass(reinterpret_cast<id>(queue->commandBuffer()));
+    status = RecordingFences::find(cls, "status");
+    error = RecordingFences::find(cls, "error");
+    original_status = method_setImplementation(
+        status, reinterpret_cast<IMP>(&failing_status));
+    original_error =
+        method_setImplementation(error, reinterpret_cast<IMP>(&failing_error));
+  }
+  ~FailingCommandBuffer() {
+    fail_next = false;
+    failed_buffer = nil;
+    method_setImplementation(status, original_status);
+    method_setImplementation(error, original_error);
+  }
+};
+
+} // namespace
+
+TEST_CASE("eval throws the error of every command buffer it ran") {
+  // Commit after every operation, so the failed command buffer is not the last.
+  auto ops = config::scoped_update({{"MLX_MAX_OPS_PER_BUFFER", 1}});
+  auto x = ones({256}, Device::gpu);
+  eval(x);
+  auto on_gpu = [&x] { return exp(negative(add(x, x))); };
+  auto on_cpu = [&on_gpu] {
+    return sin(cos(on_gpu(), Device::cpu), Device::gpu);
+  };
+  auto last_on_cpu = [&on_gpu] {
+    return sin(cos(on_gpu(), Device::cpu), Device::cpu);
+  };
+  std::function<array()> graphs[] = {on_gpu, on_cpu, last_on_cpu};
+  for (int fast_synch : {0, 1}) {
+    CAPTURE(fast_synch);
+    auto synch = config::scoped_update({{"MLX_METAL_FAST_SYNCH", fast_synch}});
+    for (int graph = 0; graph < 3; ++graph) {
+      CAPTURE(graph);
+      for (bool async : {false, true}) {
+        CAPTURE(async);
+        FailingCommandBuffer failing;
+        auto y = graphs[graph]();
+        fail_next = true;
+        CHECK_THROWS_WITH_AS(
+            [&] {
+              if (async) {
+                async_eval({y});
+              }
+              eval(y);
+            }(),
+            doctest::Contains("Command buffer execution failed"),
+            std::runtime_error);
+        // An error that eval did not throw must not reach the next round.
+        for (auto device : {Device::cpu, Device::gpu}) {
+          try {
+            synchronize(default_stream(device));
+          } catch (const std::runtime_error&) {
+          }
+        }
+      }
+      CHECK_NOTHROW(eval(graphs[graph]()));
+    }
+  }
+}
+
+TEST_CASE("an event that settles out of order does not go back") {
+  metal::EventImpl event(metal::device(Device::gpu));
+  event.settle(2);
+  event.settle(1);
+  REQUIRE(event.is_settled(2));
+  event.wait(2);
 }

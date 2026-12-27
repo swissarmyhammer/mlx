@@ -26,11 +26,26 @@ EventImpl::~EventImpl() {
 }
 
 void EventImpl::wait(uint64_t value) {
+  for (auto v = settled_.load(); v < value; v = settled_.load()) {
+    settled_.wait(v);
+  }
+}
+
+void EventImpl::wait_signal(uint64_t value) {
   mtl_event_->waitUntilSignaledValue(value, -1); // never times out
 }
 
 void EventImpl::signal(uint64_t value) {
   mtl_event_->setSignaledValue(value);
+  settle(value);
+}
+
+void EventImpl::settle(uint64_t value) {
+  // Handlers and streams can settle out of order, so never go back.
+  auto v = settled_.load();
+  while (v < value && !settled_.compare_exchange_weak(v, value)) {
+  }
+  settled_.notify_all();
 }
 
 } // namespace metal
@@ -72,8 +87,7 @@ void Event::signal(Stream stream) {
 }
 
 bool Event::is_signaled() const {
-  auto* mtl_event = cast<metal::EventImpl>().mtl_event();
-  return mtl_event->signaledValue() >= value();
+  return cast<metal::EventImpl>().is_settled(value());
 }
 
 std::atomic<Error*>& Event::error() {

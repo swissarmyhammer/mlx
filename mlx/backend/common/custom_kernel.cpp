@@ -282,6 +282,12 @@ CustomKernelFunction metal_kernel(
     }
   }
 
+  auto names_atomics = [](const std::string& code) {
+    return code.find("atomic_") != std::string::npos;
+  };
+  bool uses_atomics =
+      atomic_outputs || names_atomics(source) || names_atomics(header);
+
   return [=,
           cache = std::make_shared<GeneratedSourceCache>(),
           shape_infos = std::move(shape_infos),
@@ -381,7 +387,8 @@ CustomKernelFunction metal_kernel(
             std::vector<ScalarArg>{},
             false,
             0,
-            compile_options.serialize()),
+            compile_options.serialize(),
+            uses_atomics),
         std::move(inputs));
   };
 }

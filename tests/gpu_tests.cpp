@@ -3,8 +3,10 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <future>
 #include <limits>
+#include <string>
 #include <vector>
 
 #include "doctest/doctest.h"
@@ -517,6 +519,65 @@ TEST_CASE("test gpu gather/scatter indices") {
       auto out = scatter_add(x, {}, updates, std::vector<int>{}, Device::gpu);
       CHECK(array_equal(out, array({1, 4, 4, 7}, {2, 2}), Device::cpu)
                 .item<bool>());
+    }
+  }
+}
+
+// The results of atomic operations stay in the GPU's cache longer than others.
+TEST_CASE("test gpu atomic writes are visible to the cpu") {
+  auto fast = config::scoped_update({{"MLX_METAL_FAST_SYNCH", 1}});
+  auto gpu = Device::gpu;
+  constexpr int n = 1000;
+  auto idx = arange(n, int32);
+  auto kernel = fast::metal_kernel(
+      "atomic_add",
+      {"x"},
+      {"out"},
+      "uint i = thread_position_in_grid.x;"
+      "atomic_store_explicit(&out[i], x[i], memory_order_relaxed);"
+      "atomic_fetch_add_explicit(&out[i], 1, memory_order_relaxed);",
+      "",
+      true,
+      true);
+  auto scatter_one = [&](const array& x) {
+    return scatter_add(x, {idx}, ones({n, 1}, int32), std::vector<int>{0}, gpu);
+  };
+  std::vector<std::pair<std::string, std::function<array(array)>>> adds_one = {
+      {"scatter", scatter_one},
+      {"scatter_axis",
+       [&](array x) {
+         return scatter_add_axis(x, idx, ones({n}, int32), 0, gpu);
+       }},
+      {"custom kernel",
+       [&](array x) {
+         return kernel(
+             {x},
+             {{n}},
+             {int32},
+             {n, 1, 1},
+             {32, 1, 1},
+             {},
+             std::nullopt,
+             false,
+             gpu)[0];
+       }},
+      // A plain write to the same memory does not help.
+      {"scatter, then ops in place", [&](array x) {
+         return subtract(add(scatter_one(x), array(2), gpu), array(2), gpu);
+       }}};
+  for (int max_ops : {1, 100}) {
+    auto ops = config::scoped_update({{"MLX_MAX_OPS_PER_BUFFER", max_ops}});
+    for (auto& [name, add_one] : adds_one) {
+      CAPTURE(max_ops);
+      CAPTURE(name);
+      int wrong = 0;
+      for (int round = 0; round < 20; ++round) {
+        auto x = add(idx, array(round), Device::cpu);
+        eval(x);
+        auto want = add(x, array(1), Device::cpu);
+        wrong += !array_equal(add_one(x), want, Device::cpu).item<bool>();
+      }
+      CHECK_EQ(wrong, 0);
     }
   }
 }

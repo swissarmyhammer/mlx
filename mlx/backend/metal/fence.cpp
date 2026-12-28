@@ -205,6 +205,8 @@ uint32_t Fence::update(Stream stream, const array& x, bool cross_device) {
   auto& d = metal::device(stream.device);
   auto& compute_encoder = metal::get_command_encoder(stream);
 
+  compute_encoder.flush_atomic_writes();
+
   // Launch input visibility kernels
   if (cross_device) {
     auto kernel = get_fence_kernel(d, "input_coherent");

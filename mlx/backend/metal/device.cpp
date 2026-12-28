@@ -435,6 +435,14 @@ void CommandEncoder::set_output_array(
   register_output_array(a);
 }
 
+void CommandEncoder::set_atomic_output_array(
+    array& a,
+    int idx,
+    int64_t offset /* = 0 */) {
+  set_output_array(a, idx, offset);
+  has_atomic_writes_ = true;
+}
+
 void CommandEncoder::register_output_array(const array& a) {
   all_outputs_.insert(a.buffer().ptr());
 #ifndef NDEBUG
@@ -609,6 +617,24 @@ void CommandEncoder::wait_event(Event event, uint64_t value) {
   auto* mtl_event = event.cast<EventImpl>().mtl_event();
   wait_events_.push_back(std::move(event));
   buffer_->encodeWait(mtl_event, value);
+}
+
+void CommandEncoder::flush_atomic_writes() {
+  if (!has_atomic_writes_) {
+    return;
+  }
+  if (!flush_event_) {
+    flush_event_ = NS::TransferPtr(device_.mtl_device()->newSharedEvent());
+    if (!flush_event_) {
+      throw std::runtime_error(
+          "[metal::CommandEncoder] Failed to create Metal shared event.");
+    }
+  }
+  end_encoding();
+  buffer_->encodeSignalEvent(flush_event_.get(), ++flush_count_);
+  // The kernels that follow start after the flush.
+  buffer_->encodeWait(flush_event_.get(), flush_count_);
+  has_atomic_writes_ = false;
 }
 
 bool CommandEncoder::needs_commit() const {

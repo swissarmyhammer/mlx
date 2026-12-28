@@ -363,7 +363,7 @@ void Scatter::eval_gpu(const std::vector<array>& inputs, array& out) {
 
   // Set all the buffers
   compute_encoder.set_input_array(upd, 1);
-  compute_encoder.set_output_array(out, 2);
+  compute_encoder.set_atomic_output_array(out, 2);
 
   // Set update info
   size_t upd_ndim = upd.ndim();
@@ -615,7 +615,7 @@ void ScatterAxis::eval_gpu(const std::vector<array>& inputs, array& out) {
   // Set all the buffers
   compute_encoder.set_input_array(upd, 0);
   compute_encoder.set_input_array(idx, 1);
-  compute_encoder.set_output_array(out, 2);
+  compute_encoder.set_atomic_output_array(out, 2);
 
   // Set source info
   if (ndim > 1) {

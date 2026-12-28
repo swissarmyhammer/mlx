@@ -48,6 +48,8 @@ class MLX_API CommandEncoder {
   void set_buffer(const MTL::Buffer* buf, int idx, int64_t offset = 0);
   void set_input_array(const array& a, int idx, int64_t offset = 0);
   void set_output_array(array& a, int idx, int64_t offset = 0);
+  // For an output that the kernel changes with atomic operations.
+  void set_atomic_output_array(array& a, int idx, int64_t offset = 0);
   void register_output_array(const array& a);
 
   void add_temporary(array arr);
@@ -98,6 +100,9 @@ class MLX_API CommandEncoder {
   void end_encoding(bool wait_in_flight = false);
   void wait_event(Event event, uint64_t value);
   void signal_event(Event event, uint64_t value);
+  // Make the results of atomic operations visible outside the GPU. They stay in
+  // its cache, where coherent(system) does not reach them. A shared event does.
+  void flush_atomic_writes();
   bool needs_commit() const;
   void commit(std::function<void()> completion = nullptr);
 
@@ -153,6 +158,11 @@ class MLX_API CommandEncoder {
     NS::SharedPtr<MTL::Fence> encoder_fence;
   };
   FenceUpdate last_fence_update_;
+
+  // See flush_atomic_writes().
+  bool has_atomic_writes_{false};
+  NS::SharedPtr<MTL::SharedEvent> flush_event_;
+  uint64_t flush_count_{0};
 
   // Error from previous commited command buffer.
   Error error_;

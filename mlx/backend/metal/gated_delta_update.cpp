@@ -460,8 +460,8 @@ void GatedDeltaUpdateVJP::eval_gpu(
         compute_encoder.set_input_array(cot_h, 6);
         compute_encoder.set_input_array(state_cache, 7);
         compute_encoder.set_bytes(T, 8);
-        compute_encoder.set_output_array(dq_acc, 9);
-        compute_encoder.set_output_array(dk_acc, 10);
+        compute_encoder.set_atomic_output_array(dq_acc, 9);
+        compute_encoder.set_atomic_output_array(dk_acc, 10);
         compute_encoder.set_output_array(dv_acc, 11);
         compute_encoder.set_output_array(dg_acc, 12);
         compute_encoder.set_output_array(db_acc, 13);
@@ -559,11 +559,11 @@ void GatedDeltaUpdateVJP::eval_gpu(
         compute_encoder.set_input_array(cot_h, 6);
         compute_encoder.set_input_array(state_cache, 7);
         compute_encoder.set_bytes(T, 8);
-        compute_encoder.set_output_array(dq_acc, 9);
-        compute_encoder.set_output_array(dk_acc, 10);
+        compute_encoder.set_atomic_output_array(dq_acc, 9);
+        compute_encoder.set_atomic_output_array(dk_acc, 10);
         compute_encoder.set_output_array(dv_acc, 11);
-        compute_encoder.set_output_array(dg_acc, 12);
-        compute_encoder.set_output_array(db_acc, 13);
+        compute_encoder.set_atomic_output_array(dg_acc, 12);
+        compute_encoder.set_atomic_output_array(db_acc, 13);
         compute_encoder.set_output_array(dh, 14);
 
         auto grid = MTL::Size(32, Dv, B * Hv);

@@ -76,8 +76,13 @@ void CustomKernel::eval_gpu(
       }
     }
   }
+  bool atomic = source_.find("atomic_") != std::string::npos;
   for (auto& out : outputs) {
-    compute_encoder.set_output_array(out, index);
+    if (atomic) {
+      compute_encoder.set_atomic_output_array(out, index);
+    } else {
+      compute_encoder.set_output_array(out, index);
+    }
     index++;
   }
 

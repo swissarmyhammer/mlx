@@ -37,9 +37,17 @@ constexpr constant metal::thread_scope thread_scope_system =
 }
 
 // single thread kernel to spin wait for timestamp value
+// It starts after the last update of its own stream. When that update is not
+// there, its command buffer failed: the timestamp may wait for it, so a spin
+// would never end.
 [[kernel]] void fence_wait(
     volatile coherent(system) device uint* timestamp [[buffer(0)]],
-    constant uint& value [[buffer(1)]]) {
+    constant uint& value [[buffer(1)]],
+    volatile coherent(system) device uint* last_update [[buffer(2)]],
+    constant uint& last_value [[buffer(3)]]) {
+  if (last_update[0] < last_value) {
+    return;
+  }
   while (1) {
     metal::atomic_thread_fence(
         metal::mem_flags::mem_device,

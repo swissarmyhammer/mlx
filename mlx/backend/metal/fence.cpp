@@ -59,9 +59,17 @@ constexpr constant metal::thread_scope thread_scope_system =
 }
 
 // single thread kernel to spin wait for timestamp value
+// It starts after the last update of its own stream. When that update is not
+// there, its command buffer failed: the timestamp may wait for it, so a spin
+// would never end.
 [[kernel]] void fence_wait(
     volatile coherent(system) device uint* timestamp [[buffer(0)]],
-    constant uint& value [[buffer(1)]]) {
+    constant uint& value [[buffer(1)]],
+    volatile coherent(system) device uint* last_update [[buffer(2)]],
+    constant uint& last_value [[buffer(3)]]) {
+  if (last_update[0] < last_value) {
+    return;
+  }
   while (1) {
     metal::atomic_thread_fence(
         metal::mem_flags::mem_device,
@@ -105,6 +113,9 @@ struct FenceImpl {
   uint32_t count{0};
   std::optional<allocator::Data> fence;
   std::unique_ptr<Event> event;
+  // The last update whose command buffer ended. A failed buffer ends without
+  // its update.
+  std::atomic_uint32_t ended{0};
 
   MTL::Buffer* buffer() {
     return static_cast<MTL::Buffer*>(fence->buffer().ptr());
@@ -140,7 +151,7 @@ void Fence::wait(Stream stream, const array& x, uint32_t value) {
   if (stream.device == Device::cpu) {
     scheduler::enqueue(stream, [fence_ = fence_, value]() mutable {
       auto& f = *static_cast<FenceImpl*>(fence_.get());
-      while (f.cpu_value()[0] < value) {
+      while (f.cpu_value()[0] < value && f.ended < value) {
       }
     });
     return;
@@ -161,11 +172,16 @@ void Fence::wait(Stream stream, const array& x, uint32_t value) {
 
   compute_encoder.set_buffer(f.buffer(), 0);
   compute_encoder.set_bytes(value, 1);
+  auto [last_update, last_value] = compute_encoder.last_fence_update();
+  auto* last = last_update ? static_cast<FenceImpl*>(last_update.get()) : &f;
+  compute_encoder.set_buffer(last->buffer(), 2);
+  compute_encoder.set_bytes(last_value, 3);
   compute_encoder.dispatch_threads(kernel_dims, kernel_dims);
   compute_encoder.end_encoding(true);
 
   compute_encoder.get_command_buffer()->addCompletedHandler(
-      [fence_ = fence_](MTL::CommandBuffer* cbuf) {});
+      [fence_ = fence_,
+       last_update = std::move(last_update)](MTL::CommandBuffer* cbuf) {});
 }
 
 uint32_t Fence::update(Stream stream, const array& x, bool cross_device) {
@@ -213,9 +229,12 @@ uint32_t Fence::update(Stream stream, const array& x, bool cross_device) {
   compute_encoder.set_buffer(f.buffer(), 0);
   compute_encoder.set_bytes(f.count, 1);
   compute_encoder.dispatch_threads(kernel_dims, kernel_dims);
+  compute_encoder.set_last_fence_update(fence_, f.count);
 
   compute_encoder.get_command_buffer()->addCompletedHandler(
-      [fence_ = fence_](MTL::CommandBuffer* cbuf) {});
+      [fence_ = fence_, count = f.count](MTL::CommandBuffer* cbuf) {
+        static_cast<FenceImpl*>(fence_.get())->ended = count;
+      });
   return f.count;
 }
 

@@ -713,3 +713,70 @@ TEST_CASE("an event that settles out of order does not go back") {
   REQUIRE(event.is_settled(2));
   event.wait(2);
 }
+
+namespace {
+
+// Skip the next dispatch of one thread, as Metal skips the work of a command
+// buffer that finds no memory.
+constinit thread_local bool skip_next_single = false;
+constinit IMP original_single = nullptr;
+
+void skipping_dispatch(id self, SEL sel, MTL::Size grid, MTL::Size group) {
+  bool single = grid.width == 1 && grid.height == 1 && grid.depth == 1;
+  if (single && std::exchange(skip_next_single, false)) {
+    return;
+  }
+  reinterpret_cast<void (*)(id, SEL, MTL::Size, MTL::Size)>(original_single)(
+      self, sel, grid, group);
+}
+
+struct SkippingDispatch {
+  Method dispatch;
+  SkippingDispatch() {
+    auto queue = NS::TransferPtr(
+        metal::device(Device::gpu).mtl_device()->newCommandQueue());
+    auto* encoder = queue->commandBuffer()->computeCommandEncoder(
+        MTL::DispatchTypeConcurrent);
+    auto cls = object_getClass(reinterpret_cast<id>(encoder));
+    encoder->endEncoding();
+    dispatch =
+        RecordingFences::find(cls, "dispatchThreads:threadsPerThreadgroup:");
+    original_single = method_setImplementation(
+        dispatch, reinterpret_cast<IMP>(&skipping_dispatch));
+  }
+  ~SkippingDispatch() {
+    skip_next_single = false;
+    method_setImplementation(dispatch, original_single);
+  }
+};
+
+} // namespace
+
+// The CPU waits for the fence update that failed, and the GPU spins until that
+// CPU is done.
+TEST_CASE("eval throws when a failed command buffer lost a fence update") {
+  auto fast = config::scoped_update({{"MLX_METAL_FAST_SYNCH", 1}});
+  auto x = ones({256}, Device::gpu);
+  eval(x);
+  // With one op per buffer the update and the spin are in two buffers.
+  for (int max_ops : {1, 100}) {
+    CAPTURE(max_ops);
+    auto ops = config::scoped_update({{"MLX_MAX_OPS_PER_BUFFER", max_ops}});
+    auto cross = [&x] {
+      return sin(cos(exp(negative(x)), Device::cpu), Device::gpu);
+    };
+    {
+      FailingCommandBuffer failing;
+      SkippingDispatch skipping;
+      auto y = cross();
+      fail_next = true;
+      skip_next_single = true;
+      CHECK_THROWS_WITH_AS(
+          eval(y),
+          doctest::Contains("Command buffer execution failed"),
+          std::runtime_error);
+      CHECK_FALSE(skip_next_single);
+    }
+    CHECK_NOTHROW(eval(cross()));
+  }
+}

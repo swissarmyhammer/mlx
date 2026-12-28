@@ -100,6 +100,19 @@ class MLX_API CommandEncoder {
   void signal_event(Event event, uint64_t value);
   bool needs_commit() const;
   void commit(std::function<void()> completion = nullptr);
+
+  // The last fence this stream updates, and the value it writes there. Null
+  // once nothing uses the fence any more.
+  void set_last_fence_update(
+      const std::shared_ptr<void>& fence,
+      uint32_t value) {
+    last_fence_update_ = {fence, value};
+  }
+  std::pair<std::shared_ptr<void>, uint32_t> last_fence_update() const {
+    auto fence = last_fence_update_.first.lock();
+    return {fence, fence ? last_fence_update_.second : 0};
+  }
+
   void synchronize();
 #ifndef NDEBUG
   void verify_graph(
@@ -132,6 +145,8 @@ class MLX_API CommandEncoder {
   // The events hooked to current command buffer.
   std::vector<Event> wait_events_;
   std::vector<std::tuple<Event, uint64_t>> signal_events_;
+
+  std::pair<std::weak_ptr<void>, uint32_t> last_fence_update_{};
 
   // Error from previous commited command buffer.
   Error error_;

@@ -780,3 +780,27 @@ TEST_CASE("eval throws when a failed command buffer lost a fence update") {
     CHECK_NOTHROW(eval(cross()));
   }
 }
+
+// A GPU wait, an op without a dispatch and an update for the CPU, so that the
+// next GPU wait follows an encoder that holds only that update. A spin that
+// started before the update would end early and read what the CPU has not
+// written yet.
+TEST_CASE("a spin wait starts after a fence update alone in its encoder") {
+  auto fast = config::scoped_update({{"MLX_METAL_FAST_SYNCH", 1}});
+  constexpr int links = 8;
+  for (int max_ops : {1, 100}) {
+    CAPTURE(max_ops);
+    auto ops = config::scoped_update({{"MLX_MAX_OPS_PER_BUFFER", max_ops}});
+    int wrong = 0;
+    for (int round = 0; round < 200; ++round) {
+      auto x = full({64, 256}, round, int32, Device::cpu);
+      for (int link = 0; link < links; ++link) {
+        x = add(transpose(x, Device::gpu), array(1), Device::cpu);
+      }
+      auto y = add(x, array(1), Device::gpu);
+      auto want = full({64, 256}, round + links + 1, int32, Device::cpu);
+      wrong += !array_equal(y, want, Device::cpu).item<bool>();
+    }
+    CHECK_EQ(wrong, 0);
+  }
+}

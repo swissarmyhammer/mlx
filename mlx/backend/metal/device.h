@@ -102,15 +102,16 @@ class MLX_API CommandEncoder {
   void commit(std::function<void()> completion = nullptr);
 
   // The last fence this stream updates, and the value it writes there. Null
-  // once nothing uses the fence any more.
+  // once nothing uses the fence any more. A spin wait starts after the encoder
+  // of this update, the current one.
   void set_last_fence_update(
       const std::shared_ptr<void>& fence,
       uint32_t value) {
-    last_fence_update_ = {fence, value};
+    last_fence_update_ = {fence, value, fence_};
   }
   std::pair<std::shared_ptr<void>, uint32_t> last_fence_update() const {
-    auto fence = last_fence_update_.first.lock();
-    return {fence, fence ? last_fence_update_.second : 0};
+    auto fence = last_fence_update_.fence.lock();
+    return {fence, fence ? last_fence_update_.value : 0};
   }
 
   void synchronize();
@@ -146,7 +147,12 @@ class MLX_API CommandEncoder {
   std::vector<Event> wait_events_;
   std::vector<std::tuple<Event, uint64_t>> signal_events_;
 
-  std::pair<std::weak_ptr<void>, uint32_t> last_fence_update_{};
+  struct FenceUpdate {
+    std::weak_ptr<void> fence;
+    uint32_t value{0};
+    NS::SharedPtr<MTL::Fence> encoder_fence;
+  };
+  FenceUpdate last_fence_update_;
 
   // Error from previous commited command buffer.
   Error error_;

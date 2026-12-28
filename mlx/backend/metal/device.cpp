@@ -560,6 +560,12 @@ void CommandEncoder::end_encoding(bool wait_in_flight) {
           done->waiting_on.insert(fence);
         }
       }
+      // It ends early when the last fence update is missing, so that update
+      // must not depend on the map alone.
+      if (auto& fence = last_fence_update_.encoder_fence;
+          fence && fence != fence_) {
+        done->waiting_on.insert(fence);
+      }
     }
     for (auto& out : all_outputs_) {
       prev_ce_outputs_[out] = fence_;
